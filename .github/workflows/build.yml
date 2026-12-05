@@ -21,7 +21,7 @@ jobs:
       - name: Patch Microphone & WebView Permissions
         run: |
           python3 - << 'EOF'
-          import glob, os, re
+          import glob, re
 
           # 1. Ensure RECORD_AUDIO and MODIFY_AUDIO_SETTINGS exist in AndroidManifest.xml
           for manifest in glob.glob("project/**/AndroidManifest.xml", recursive=True):
@@ -32,70 +32,84 @@ jobs:
                   '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
               ]
               for p in perms:
-                  if p.split('"')[1] not in content:
+                  perm_name = p.split('"')[1]
+                  if perm_name not in content and "<application" in content:
                       content = content.replace("<application", f"    {p}\n\n    <application", 1)
               with open(manifest, "w", encoding="utf-8") as f:
                   f.write(content)
               print("Patched manifest:", manifest)
 
-          # 2. Patch MainActivity (Kotlin or Java) to request RECORD_AUDIO and grant WebView audio capture
+          # 2. Patch MainActivity (Kotlin or Java) safely without duplicate imports
           for src in glob.glob("project/**/MainActivity.*", recursive=True):
               with open(src, "r", encoding="utf-8") as f:
                   code = f.read()
 
               if src.endswith(".kt"):
-                  imports = (
-                      "import android.Manifest\n"
-                      "import android.content.pm.PackageManager\n"
-                      "import android.webkit.PermissionRequest\n"
-                      "import android.webkit.WebChromeClient\n"
-                      "import androidx.core.app.ActivityCompat\n"
-                      "import androidx.core.content.ContextCompat\n"
-                  )
-                  code = re.sub(r"(package\s+[^\n]+\n)", r"\1" + imports, code, count=1)
+                  needed_imports = [
+                      "import android.Manifest",
+                      "import android.content.pm.PackageManager",
+                      "import android.webkit.PermissionRequest",
+                      "import android.webkit.WebChromeClient",
+                      "import androidx.core.app.ActivityCompat",
+                      "import androidx.core.content.ContextCompat",
+                  ]
+                  missing_imports = [imp for imp in needed_imports if imp not in code]
+                  if missing_imports:
+                      import_block = "\n".join(missing_imports) + "\n"
+                      if re.search(r"package\s+[^\n]+\n", code):
+                          code = re.sub(r"(package\s+[^\n]+\n)", r"\1" + import_block, code, count=1)
+                      else:
+                          code = import_block + code
 
-                  # Inject runtime permission request inside onCreate
-                  perm_check = (
-                      "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
-                      "            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)\n"
-                      "        }\n"
-                  )
-                  code = re.sub(r"(super\.onCreate\([^\)]*\))", r"\1" + perm_check, code, count=1)
+                  if "ActivityCompat.requestPermissions" not in code and "requestPermissions(" not in code:
+                      perm_check = (
+                          "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
+                          "            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)\n"
+                          "        }\n"
+                      )
+                      code = re.sub(r"(super\.onCreate\([^\)]*\))", r"\1" + perm_check, code, count=1)
 
-                  # Ensure WebChromeClient grants audio capture if WebView is used
-                  if "webChromeClient" in code:
-                      code = re.sub(
-                          r"webChromeClient\s*=\s*WebChromeClient\(\)",
-                          "webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }",
-                          code
-                      )
-                  elif ".settings" in code:
-                      code = re.sub(
-                          r"(\w+)\.settings",
-                          r"\1.webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }\n        \1.settings",
-                          code,
-                          count=1
-                      )
+                  if "onPermissionRequest" not in code:
+                      if re.search(r"webChromeClient\s*=\s*WebChromeClient\(\)", code):
+                          code = re.sub(
+                              r"webChromeClient\s*=\s*WebChromeClient\(\)",
+                              "webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }",
+                              code
+                          )
+                      elif ".settings" in code:
+                          code = re.sub(
+                              r"(\w+)\.settings",
+                              r"\1.webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }\n        \1.settings",
+                              code,
+                              count=1
+                          )
 
               elif src.endswith(".java"):
-                  imports = (
-                      "import android.Manifest;\n"
-                      "import android.content.pm.PackageManager;\n"
-                      "import android.webkit.PermissionRequest;\n"
-                      "import android.webkit.WebChromeClient;\n"
-                      "import androidx.core.app.ActivityCompat;\n"
-                      "import androidx.core.content.ContextCompat;\n"
-                  )
-                  code = re.sub(r"(package\s+[^;]+;\n)", r"\1" + imports, code, count=1)
+                  needed_imports = [
+                      "import android.Manifest;",
+                      "import android.content.pm.PackageManager;",
+                      "import android.webkit.PermissionRequest;",
+                      "import android.webkit.WebChromeClient;",
+                      "import androidx.core.app.ActivityCompat;",
+                      "import androidx.core.content.ContextCompat;",
+                  ]
+                  missing_imports = [imp for imp in needed_imports if imp not in code]
+                  if missing_imports:
+                      import_block = "\n".join(missing_imports) + "\n"
+                      if re.search(r"package\s+[^;]+;\n", code):
+                          code = re.sub(r"(package\s+[^;]+;\n)", r"\1" + import_block, code, count=1)
+                      else:
+                          code = import_block + code
 
-                  perm_check = (
-                      "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
-                      "            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n"
-                      "        }\n"
-                  )
-                  code = re.sub(r"(super\.onCreate\([^\)]*\);)", r"\1" + perm_check, code, count=1)
+                  if "ActivityCompat.requestPermissions" not in code and "requestPermissions(" not in code:
+                      perm_check = (
+                          "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
+                          "            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n"
+                          "        }\n"
+                      )
+                      code = re.sub(r"(super\.onCreate\([^\)]*\);)", r"\1" + perm_check, code, count=1)
 
-                  if "new WebChromeClient()" in code:
+                  if "onPermissionRequest" not in code and "new WebChromeClient()" in code:
                       code = code.replace(
                           "new WebChromeClient()",
                           "new WebChromeClient() { @Override public void onPermissionRequest(PermissionRequest request) { request.grant(request.getResources()); } }"

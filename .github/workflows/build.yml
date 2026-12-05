@@ -38,8 +38,8 @@ jobs:
         run: |
           BUILD_DIR=$(find project -maxdepth 2 -name "build.gradle*" -exec dirname {} \; | head -n 1)
           cd "$BUILD_DIR"
-          printf "\nandroid.useAndroidX=true\nandroid.enableJetifier=true\n" >> gradle.properties
-          gradle assembleDebug
+          printf "\nandroid.useAndroidX=true\nandroid.enableJetifier=true\nkotlin.jvm.target.validation.mode=IGNORE\n" >> gradle.properties
+          gradle assembleDebug -Dorg.gradle.jvmargs="-Xmx2g"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

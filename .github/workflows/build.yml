@@ -18,6 +18,94 @@ jobs:
         run: |
           unzip -q JarvisHUD_Android_Tablet_Build.zip -d project
 
+      - name: Patch Microphone & WebView Permissions
+        run: |
+          python3 - << 'EOF'
+          import glob, os, re
+
+          # 1. Ensure RECORD_AUDIO and MODIFY_AUDIO_SETTINGS exist in AndroidManifest.xml
+          for manifest in glob.glob("project/**/AndroidManifest.xml", recursive=True):
+              with open(manifest, "r", encoding="utf-8") as f:
+                  content = f.read()
+              perms = [
+                  '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+                  '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
+              ]
+              for p in perms:
+                  if p.split('"')[1] not in content:
+                      content = content.replace("<application", f"    {p}\n\n    <application", 1)
+              with open(manifest, "w", encoding="utf-8") as f:
+                  f.write(content)
+              print("Patched manifest:", manifest)
+
+          # 2. Patch MainActivity (Kotlin or Java) to request RECORD_AUDIO and grant WebView audio capture
+          for src in glob.glob("project/**/MainActivity.*", recursive=True):
+              with open(src, "r", encoding="utf-8") as f:
+                  code = f.read()
+
+              if src.endswith(".kt"):
+                  imports = (
+                      "import android.Manifest\n"
+                      "import android.content.pm.PackageManager\n"
+                      "import android.webkit.PermissionRequest\n"
+                      "import android.webkit.WebChromeClient\n"
+                      "import androidx.core.app.ActivityCompat\n"
+                      "import androidx.core.content.ContextCompat\n"
+                  )
+                  code = re.sub(r"(package\s+[^\n]+\n)", r"\1" + imports, code, count=1)
+
+                  # Inject runtime permission request inside onCreate
+                  perm_check = (
+                      "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
+                      "            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)\n"
+                      "        }\n"
+                  )
+                  code = re.sub(r"(super\.onCreate\([^\)]*\))", r"\1" + perm_check, code, count=1)
+
+                  # Ensure WebChromeClient grants audio capture if WebView is used
+                  if "webChromeClient" in code:
+                      code = re.sub(
+                          r"webChromeClient\s*=\s*WebChromeClient\(\)",
+                          "webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }",
+                          code
+                      )
+                  elif ".settings" in code:
+                      code = re.sub(
+                          r"(\w+)\.settings",
+                          r"\1.webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }\n        \1.settings",
+                          code,
+                          count=1
+                      )
+
+              elif src.endswith(".java"):
+                  imports = (
+                      "import android.Manifest;\n"
+                      "import android.content.pm.PackageManager;\n"
+                      "import android.webkit.PermissionRequest;\n"
+                      "import android.webkit.WebChromeClient;\n"
+                      "import androidx.core.app.ActivityCompat;\n"
+                      "import androidx.core.content.ContextCompat;\n"
+                  )
+                  code = re.sub(r"(package\s+[^;]+;\n)", r"\1" + imports, code, count=1)
+
+                  perm_check = (
+                      "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
+                      "            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n"
+                      "        }\n"
+                  )
+                  code = re.sub(r"(super\.onCreate\([^\)]*\);)", r"\1" + perm_check, code, count=1)
+
+                  if "new WebChromeClient()" in code:
+                      code = code.replace(
+                          "new WebChromeClient()",
+                          "new WebChromeClient() { @Override public void onPermissionRequest(PermissionRequest request) { request.grant(request.getResources()); } }"
+                      )
+
+              with open(src, "w", encoding="utf-8") as f:
+                  f.write(code)
+              print("Patched activity:", src)
+          EOF
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:

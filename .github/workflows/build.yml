@@ -18,16 +18,23 @@ jobs:
         run: |
           unzip -q JarvisHUD_Android_Tablet_Build.zip -d project
 
-      - name: Patch Microphone & WebView Permissions
+      - name: Patch Permissions, WebView Bridge & Gemini AI HUD
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 - << 'EOF'
-          import glob, re
+          import glob, os, re, json
 
-          # 1. Ensure RECORD_AUDIO and MODIFY_AUDIO_SETTINGS exist in AndroidManifest.xml
+          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          if not api_key:
+              raise RuntimeError("GEMINI_API_KEY secret is missing! Add it in Repo Settings -> Secrets and variables -> Actions.")
+
+          # 1. Ensure INTERNET, RECORD_AUDIO, and MODIFY_AUDIO_SETTINGS exist in AndroidManifest.xml
           for manifest in glob.glob("project/**/AndroidManifest.xml", recursive=True):
               with open(manifest, "r", encoding="utf-8") as f:
                   content = f.read()
               perms = [
+                  '<uses-permission android:name="android.permission.INTERNET" />',
                   '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
                   '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
               ]
@@ -39,7 +46,170 @@ jobs:
                   f.write(content)
               print("Patched manifest:", manifest)
 
-          # 2. Patch MainActivity (Kotlin or Java) safely without duplicate imports
+          # 2. Build the JARVIS AI overlay script (calls Gemini REST API + supports voice input & TTS)
+          js_payload = f"""
+          (function() {{
+            if (window.__JARVIS_AI_LOADED__) return;
+            window.__JARVIS_AI_LOADED__ = true;
+
+            const API_KEY = {json.dumps(api_key)};
+            const MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+            let history = [];
+
+            const box = document.createElement("div");
+            box.id = "jarvis-ai-panel";
+            box.style.cssText = [
+              "position:fixed",
+              "bottom:18px",
+              "right:18px",
+              "width:340px",
+              "max-width:44vw",
+              "background:rgba(4, 18, 28, 0.90)",
+              "border:1px solid #00f0ff",
+              "box-shadow:0 0 18px rgba(0, 240, 255, 0.35)",
+              "border-radius:8px",
+              "padding:10px",
+              "z-index:999999",
+              "font-family:monospace",
+              "color:#b8faff",
+              "backdrop-filter:blur(4px)"
+            ].join(";");
+
+            box.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;border-bottom:1px solid rgba(0,240,255,0.3);padding-bottom:4px;">
+                <span style="font-size:11px;letter-spacing:1.5px;color:#00f0ff;font-weight:bold;">J.A.R.V.I.S. // NEURAL CORE</span>
+                <span id="jarvis-status" style="font-size:10px;color:#39ff14;">ONLINE</span>
+              </div>
+              <div id="jarvis-output" style="height:115px;overflow-y:auto;font-size:12px;line-height:1.4;margin-bottom:8px;padding-right:4px;white-space:pre-wrap;">Awaiting command, Sir.</div>
+              <div style="display:flex;gap:6px;">
+                <input id="jarvis-input" type="text" placeholder="Ask JARVIS..." style="flex:1;background:rgba(0,30,45,0.9);border:1px solid #00f0ff;color:#ffffff;padding:6px 8px;border-radius:4px;font-family:monospace;font-size:12px;outline:none;" />
+                <button id="jarvis-mic" title="Voice Input" style="background:rgba(0,240,255,0.15);border:1px solid #00f0ff;color:#00f0ff;padding:6px 9px;border-radius:4px;cursor:pointer;font-size:12px;">MIC</button>
+                <button id="jarvis-send" style="background:#00f0ff;border:none;color:#021019;font-weight:bold;padding:6px 10px;border-radius:4px;cursor:pointer;font-size:12px;">RUN</button>
+              </div>
+            `;
+            document.body.appendChild(box);
+
+            const outEl = document.getElementById("jarvis-output");
+            const inEl = document.getElementById("jarvis-input");
+            const statusEl = document.getElementById("jarvis-status");
+            const sendBtn = document.getElementById("jarvis-send");
+            const micBtn = document.getElementById("jarvis-mic");
+
+            function speak(text) {{
+              try {{
+                if ("speechSynthesis" in window) {{
+                  window.speechSynthesis.cancel();
+                  const u = new SpeechSynthesisUtterance(text.replace(/[*#`]/g, ""));
+                  u.rate = 1.03;
+                  u.pitch = 0.95;
+                  window.speechSynthesis.speak(u);
+                }}
+              }} catch (e) {{}}
+            }}
+
+            async function askGemini(prompt) {{
+              if (!prompt.trim()) return;
+              inEl.value = "";
+              statusEl.textContent = "PROCESSING...";
+              statusEl.style.color = "#ffcc00";
+              outEl.textContent = "> " + prompt + "\\n\\nThinking...";
+
+              history.push({{ role: "user", parts: [{{ text: prompt }}] }});
+              if (history.length > 10) history = history.slice(-10);
+
+              let reply = null;
+              let lastErr = "";
+
+              for (const model of MODELS) {{
+                try {{
+                  const res = await fetch(
+                    "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
+                    {{
+                      method: "POST",
+                      headers: {{
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": API_KEY
+                      }},
+                      body: JSON.stringify({{
+                        systemInstruction: {{
+                          parts: [{{ text: "You are JARVIS, a concise, sharp, polite AI HUD assistant on an Android tablet. Keep answers clear, direct, and under 80 words unless asked for detail." }}]
+                        }},
+                        contents: history
+                      }})
+                    }}
+                  );
+                  const data = await res.json();
+                  if (res.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {{
+                    reply = data.candidates[0].content.parts[0].text.trim();
+                    break;
+                  }} else {{
+                    lastErr = data.error?.message || ("HTTP " + res.status);
+                  }}
+                }} catch (err) {{
+                  lastErr = err.message || "Network error";
+                }}
+              }}
+
+              if (reply) {{
+                history.push({{ role: "model", parts: [{{ text: reply }}] }});
+                outEl.textContent = "> " + prompt + "\\n\\n" + reply;
+                statusEl.textContent = "ONLINE";
+                statusEl.style.color = "#39ff14";
+                speak(reply);
+              }} else {{
+                history.pop();
+                outEl.textContent = "API ERROR: " + lastErr;
+                statusEl.textContent = "ERROR";
+                statusEl.style.color = "#ff4444";
+              }}
+              outEl.scrollTop = outEl.scrollHeight;
+            }}
+
+            sendBtn.addEventListener("click", () => askGemini(inEl.value));
+            inEl.addEventListener("keydown", (e) => {{
+              if (e.key === "Enter") askGemini(inEl.value);
+            }});
+
+            micBtn.addEventListener("click", () => {{
+              const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+              if (!SpeechRec) {{
+                outEl.textContent = "Voice recognition unavailable in this WebView; type your prompt below.";
+                return;
+              }}
+              const rec = new SpeechRec();
+              rec.lang = "en-US";
+              rec.interimResults = false;
+              statusEl.textContent = "LISTENING...";
+              statusEl.style.color = "#00f0ff";
+              rec.onresult = (e) => {{
+                const transcript = e.results[0][0].transcript;
+                askGemini(transcript);
+              }};
+              rec.onerror = (e) => {{
+                statusEl.textContent = "MIC ERR";
+                statusEl.style.color = "#ff4444";
+                outEl.textContent = "Voice input error: " + e.error;
+              }};
+              rec.start();
+            }});
+          }})();
+          """
+
+          # 3. Inject script into any local HTML files in the project
+          html_files = glob.glob("project/**/*.html", recursive=True)
+          for hf in html_files:
+              with open(hf, "r", encoding="utf-8") as f:
+                  html = f.read()
+              tag = f"\n<script>\n{js_payload}\n</script>\n"
+              if "</body>" in html:
+                  html = html.replace("</body>", tag + "</body>", 1)
+              else:
+                  html += tag
+              with open(hf, "w", encoding="utf-8") as f:
+                  f.write(html)
+              print("Injected AI script into HTML:", hf)
+
+          # 4. Patch MainActivity (permissions + WebViewClient fallback injection + DOM storage)
           for src in glob.glob("project/**/MainActivity.*", recursive=True):
               with open(src, "r", encoding="utf-8") as f:
                   code = f.read()
@@ -50,16 +220,15 @@ jobs:
                       "import android.content.pm.PackageManager",
                       "import android.webkit.PermissionRequest",
                       "import android.webkit.WebChromeClient",
+                      "import android.webkit.WebView",
+                      "import android.webkit.WebViewClient",
                       "import androidx.core.app.ActivityCompat",
                       "import androidx.core.content.ContextCompat",
                   ]
-                  missing_imports = [imp for imp in needed_imports if imp not in code]
-                  if missing_imports:
-                      import_block = "\n".join(missing_imports) + "\n"
-                      if re.search(r"package\s+[^\n]+\n", code):
-                          code = re.sub(r"(package\s+[^\n]+\n)", r"\1" + import_block, code, count=1)
-                      else:
-                          code = import_block + code
+                  missing = [imp for imp in needed_imports if imp not in code]
+                  if missing:
+                      block = "\n".join(missing) + "\n"
+                      code = re.sub(r"(package\s+[^\n]+\n)", r"\1" + block, code, count=1)
 
                   if "ActivityCompat.requestPermissions" not in code and "requestPermissions(" not in code:
                       perm_check = (
@@ -79,41 +248,17 @@ jobs:
                       elif ".settings" in code:
                           code = re.sub(
                               r"(\w+)\.settings",
-                              r"\1.webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }\n        \1.settings",
+                              r"\1.settings.domStorageEnabled = true\n        \1.webChromeClient = object : WebChromeClient() { override fun onPermissionRequest(request: PermissionRequest?) { request?.grant(request.resources) } }\n        \1.settings",
                               code,
                               count=1
                           )
 
-              elif src.endswith(".java"):
-                  needed_imports = [
-                      "import android.Manifest;",
-                      "import android.content.pm.PackageManager;",
-                      "import android.webkit.PermissionRequest;",
-                      "import android.webkit.WebChromeClient;",
-                      "import androidx.core.app.ActivityCompat;",
-                      "import androidx.core.content.ContextCompat;",
-                  ]
-                  missing_imports = [imp for imp in needed_imports if imp not in code]
-                  if missing_imports:
-                      import_block = "\n".join(missing_imports) + "\n"
-                      if re.search(r"package\s+[^;]+;\n", code):
-                          code = re.sub(r"(package\s+[^;]+;\n)", r"\1" + import_block, code, count=1)
-                      else:
-                          code = import_block + code
-
-                  if "ActivityCompat.requestPermissions" not in code and "requestPermissions(" not in code:
-                      perm_check = (
-                          "\n        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {\n"
-                          "            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);\n"
-                          "        }\n"
+                  if not html_files and ".loadUrl(" in code:
+                      escaped_js = json.dumps(js_payload)
+                      wv_inject = (
+                          f"webViewClient = object : WebViewClient() {{ override fun onPageFinished(view: WebView?, url: String?) {{ super.onPageFinished(view, url); view?.evaluateJavascript({escaped_js}, null) }} }}\n        "
                       )
-                      code = re.sub(r"(super\.onCreate\([^\)]*\);)", r"\1" + perm_check, code, count=1)
-
-                  if "onPermissionRequest" not in code and "new WebChromeClient()" in code:
-                      code = code.replace(
-                          "new WebChromeClient()",
-                          "new WebChromeClient() { @Override public void onPermissionRequest(PermissionRequest request) { request.grant(request.getResources()); } }"
-                      )
+                      code = re.sub(r"(\w+\.loadUrl\()", wv_inject + r"\1", code, count=1)
 
               with open(src, "w", encoding="utf-8") as f:
                   f.write(code)

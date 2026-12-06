@@ -53,7 +53,7 @@ jobs:
             window.__JARVIS_AI_LOADED__ = true;
 
             const API_KEY = {json.dumps(api_key)};
-            const MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+            const MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
             let history = [];
 
             const box = document.createElement("div");
@@ -254,42 +254,4 @@ jobs:
                           )
 
                   if not html_files and ".loadUrl(" in code:
-                      escaped_js = json.dumps(js_payload)
-                      wv_inject = (
-                          f"webViewClient = object : WebViewClient() {{ override fun onPageFinished(view: WebView?, url: String?) {{ super.onPageFinished(view, url); view?.evaluateJavascript({escaped_js}, null) }} }}\n        "
-                      )
-                      code = re.sub(r"(\w+\.loadUrl\()", wv_inject + r"\1", code, count=1)
-
-              with open(src, "w", encoding="utf-8") as f:
-                  f.write(code)
-              print("Patched activity:", src)
-          EOF
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Install Android SDK packages
-        run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
-        run: |
-          BUILD_DIR=$(find project -maxdepth 2 -name "build.gradle*" -exec dirname {} \; | head -n 1)
-          cd "$BUILD_DIR"
-          printf "\nandroid.useAndroidX=true\nandroid.enableJetifier=true\nkotlin.jvm.target.validation.mode=IGNORE\n" >> gradle.properties
-          gradle assembleDebug -Dorg.gradle.jvmargs="-Xmx2g"
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-Android-APK
-          path: project/**/app/build/outputs/apk/debug/*.apk
+                      
